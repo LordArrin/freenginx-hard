@@ -59,6 +59,8 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          pull: true
+          no-cache-filters: builder,runtime
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.name }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.date.outputs.date }}-${{ matrix.name }}
@@ -125,6 +127,8 @@ jobs:
           context: .
           platforms: linux/arm64
           push: true
+          pull: true
+          no-cache-filters: builder,runtime
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.name }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.date.outputs.date }}-${{ matrix.name }}

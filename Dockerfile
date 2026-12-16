@@ -297,14 +297,23 @@ strings "$BIN" | grep "OpenSSL ${OPENSSL_VERSION}" >/dev/null || fail "OpenSSL $
 # zlib-ng instead of stock zlib
 strings "$BIN" | grep 'zlib-ng' >/dev/null || fail "zlib-ng signature missing"
 
-# PCRE2 JIT compiled in
-readelf -sW "$BIN" | grep 'pcre2_jit_compile' >/dev/null || fail "PCRE2 JIT missing"
-
 grep -Eq "^#define PCRE2_MAJOR[[:space:]]+${PCRE_VERSION%%.*}$" /usr/local/pcre2/include/pcre2.h || \
     fail "PCRE2 ${PCRE_VERSION} header major mismatch"
 grep -Eq "^#define PCRE2_MINOR[[:space:]]+${PCRE_VERSION##*.}$" /usr/local/pcre2/include/pcre2.h || \
     fail "PCRE2 ${PCRE_VERSION} header minor mismatch"
-readelf -sW "$BIN" | grep 'pcre2_jit_compile' >/dev/null || fail "PCRE2 JIT missing"
+cat > /tmp/pcre2-jit-probe.c <<'EOF'
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+int main(void) {
+    uint32_t jit = 0;
+    if (pcre2_config(PCRE2_CONFIG_JIT, &jit) != 0) return 2;
+    return jit == 1 ? 0 : 1;
+}
+EOF
+cc /tmp/pcre2-jit-probe.c -o /tmp/pcre2-jit-probe \
+    -I/usr/local/pcre2/include -L/usr/local/pcre2/lib -lpcre2-8 || \
+    fail "PCRE2 JIT probe failed to link"
+/tmp/pcre2-jit-probe || fail "PCRE2 JIT not compiled in"
 
 # GCC LTO bytecode in our objects (when LTO is enabled)
 if [ -n "$LTO_FLAG" ]; then
