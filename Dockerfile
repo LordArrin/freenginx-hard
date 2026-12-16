@@ -300,6 +300,12 @@ strings "$BIN" | grep 'zlib-ng' >/dev/null || fail "zlib-ng signature missing"
 # PCRE2 JIT compiled in
 readelf -sW "$BIN" | grep 'pcre2_jit_compile' >/dev/null || fail "PCRE2 JIT missing"
 
+grep -Eq "^#define PCRE2_MAJOR[[:space:]]+${PCRE_VERSION%%.*}$" /usr/local/pcre2/include/pcre2.h || \
+    fail "PCRE2 ${PCRE_VERSION} header major mismatch"
+grep -Eq "^#define PCRE2_MINOR[[:space:]]+${PCRE_VERSION##*.}$" /usr/local/pcre2/include/pcre2.h || \
+    fail "PCRE2 ${PCRE_VERSION} header minor mismatch"
+readelf -sW "$BIN" | grep 'pcre2_jit_compile' >/dev/null || fail "PCRE2 JIT missing"
+
 # GCC LTO bytecode in our objects (when LTO is enabled)
 if [ -n "$LTO_FLAG" ]; then
     readelf -SW objs/src/core/nginx.o | grep '\.gnu\.lto_' >/dev/null || fail "no LTO bytecode in nginx.o"
