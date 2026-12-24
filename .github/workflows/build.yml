@@ -1,8 +1,6 @@
 name: Build and push Nginx images
 
 on:
-  schedule:
-    - cron: '0 3 * * 0'
   workflow_dispatch:
 
 env:
@@ -15,6 +13,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +59,8 @@ jobs:
           platforms: linux/amd64
           push: true
           pull: true
+          provenance: mode=max
+          sbom: true
           no-cache-filters: builder,runtime
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.name }}
@@ -78,6 +79,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -128,6 +130,8 @@ jobs:
           platforms: linux/arm64
           push: true
           pull: true
+          provenance: mode=max
+          sbom: true
           no-cache-filters: builder,runtime
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.name }}
@@ -147,6 +151,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
 
     steps:
       - name: Set up Docker Buildx
@@ -158,6 +163,9 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GHCR_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Set date tag
         id: date
@@ -181,12 +189,25 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.date.outputs.date }}-latest-modern-amd64 \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.date.outputs.date }}-latest-modern-arm64
 
+      - name: Sign manifests (keyless, GitHub OIDC, OCI referrers)
+        env:
+          COSIGN_EXPERIMENTAL: '1'
+        run: |
+          set -eu
+          IMG="${REGISTRY}/${IMAGE_NAME}"
+          DATE="${{ steps.date.outputs.date }}"
+          for TAG in latest latest-modern "$DATE" "$DATE-modern"; do
+            echo "Signing ${IMG}:${TAG} ..."
+            cosign sign --yes --recursive --registry-referrers-mode oci-1-1 "${IMG}:${TAG}"
+          done
+
   sync-to-dockerhub:
     needs: create-manifests
     runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: read
+      id-token: write
 
     steps:
       - name: Set date tag
@@ -198,58 +219,70 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y skopeo
 
-      - name: Log in to GHCR
-        run: |
-          skopeo login ghcr.io \
-            --username ${{ github.repository_owner }} \
-            --password ${{ secrets.GHCR_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Log in to Docker Hub
-        run: |
-          skopeo login docker.io \
-            --username ${{ secrets.DOCKERHUB_USERNAME }} \
-            --password ${{ secrets.DOCKERHUB_TOKEN }}
+        uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Sync multi-architecture images
+      - name: Sync multi-architecture images and sign
+        env:
+          COSIGN_EXPERIMENTAL: '1'
         run: |
+          set -eu
           IMAGE="${{ env.IMAGE_NAME }}"
           DATE="${{ steps.date.outputs.date }}"
-          
+          AUTH="$HOME/.docker/config.json"
+
           echo "Syncing multi-architecture images (--all preserves manifest list)..."
-          
+
           for tag in "latest" "latest-modern" "$DATE" "$DATE-modern"; do
             echo "  $IMAGE:$tag"
-            skopeo copy --all "docker://ghcr.io/$IMAGE:$tag" "docker://docker.io/$IMAGE:$tag"
+            skopeo copy --authfile "$AUTH" --all "docker://ghcr.io/$IMAGE:$tag" "docker://docker.io/$IMAGE:$tag"
+            cosign sign --yes --recursive --registry-referrers-mode oci-1-1 "docker.io/$IMAGE:$tag"
           done
 
       - name: Sync architecture-specific images
         run: |
+          set -eu
           IMAGE="${{ env.IMAGE_NAME }}"
           DATE="${{ steps.date.outputs.date }}"
-          
+          AUTH="$HOME/.docker/config.json"
+
           echo "Syncing architecture-specific images (with --override-arch)..."
-          
+
           AMD64_TAGS=("latest-amd64" "latest-modern-amd64" "latest-modern-alderlake")
           ARM64_TAGS=("latest-arm64" "latest-a53" "latest-a72" "latest-modern-arm64" "latest-modern-a55")
-          
+
           for tag in "${AMD64_TAGS[@]}"; do
             echo "  $IMAGE:$tag (amd64)"
-            skopeo copy --override-os linux --override-arch amd64 \
+            skopeo copy --authfile "$AUTH" --override-os linux --override-arch amd64 \
               "docker://ghcr.io/$IMAGE:$tag" "docker://docker.io/$IMAGE:$tag"
-            
+
             echo "  $IMAGE:$DATE-$tag (amd64)"
-            skopeo copy --override-os linux --override-arch amd64 \
+            skopeo copy --authfile "$AUTH" --override-os linux --override-arch amd64 \
               "docker://ghcr.io/$IMAGE:$DATE-$tag" "docker://docker.io/$IMAGE:$DATE-$tag"
           done
-          
+
           for tag in "${ARM64_TAGS[@]}"; do
             echo "  $IMAGE:$tag (arm64)"
-            skopeo copy --override-os linux --override-arch arm64 \
+            skopeo copy --authfile "$AUTH" --override-os linux --override-arch arm64 \
               "docker://ghcr.io/$IMAGE:$tag" "docker://docker.io/$IMAGE:$tag"
-            
+
             echo "  $IMAGE:$DATE-$tag (arm64)"
-            skopeo copy --override-os linux --override-arch arm64 \
+            skopeo copy --authfile "$AUTH" --override-os linux --override-arch arm64 \
               "docker://ghcr.io/$IMAGE:$DATE-$tag" "docker://docker.io/$IMAGE:$DATE-$tag"
           done
-          
+
           echo "All images synced successfully to Docker Hub"
